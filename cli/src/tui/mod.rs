@@ -195,11 +195,12 @@ async fn run_app(
                             }));
                         }
                         Err(e) => {
-                            state = Arc::new(
-                                (*new_state)
-                                    .clone()
-                                    .with_footer_status(FooterStatus::Error(e.to_string())),
-                            );
+                            // Keep the last good state: adopting the rejected one would
+                            // leave e.g. a failed grant in pending_grants, so every later
+                            // doc change would retry it and fail again.
+                            let mut kept = State::cloned(&state);
+                            kept.footer = new_state.footer.clone();
+                            state = Arc::new(kept.with_footer_status(FooterStatus::Error(e.to_string())));
                             router.update(state.clone()).await;
                         }
                     }

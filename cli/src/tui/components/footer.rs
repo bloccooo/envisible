@@ -24,9 +24,15 @@ impl FooterComponent {
             FooterStatus::Error(msg) => (msg.clone(), Color::Red),
         };
 
+        // Size the status column to its text so long errors aren't cut off,
+        // but always leave at least half the footer for the hint.
+        let status_width = (status_text.chars().count() as u16)
+            .max(12)
+            .min(area.width / 2);
+
         let chunks = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Min(0), Constraint::Length(12)])
+            .constraints([Constraint::Min(0), Constraint::Length(status_width)])
             .split(area);
 
         frame.render_widget(
