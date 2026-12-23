@@ -185,3 +185,11 @@ Requires Rust (stable).
 ```sh
 cargo build --release
 ```
+
+To build and install the binary in one step (to `/usr/local/bin`, replacing a release install there):
+
+```sh
+./install-from-source.sh
+# or somewhere else:
+INSTALL_DIR=~/.local/bin ./install-from-source.sh
+```
