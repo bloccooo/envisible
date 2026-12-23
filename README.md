@@ -156,7 +156,7 @@ envi logout
 
 Forget a vault on this device: remove it from your config, delete its local cache, and drop its unlocked key from the agent. Other vaults are untouched.
 
-This is local only. You stay a member and the vault's data stays in remote storage. To rejoin you'll need a new invite, and a member will have to grant you access again. To leave the vault for good, ask another member to remove you in the TUI, which also rotates the vault key.
+This is local only. You stay a member and the vault's data stays in remote storage. To get it back, run `envi setup` with an invite token (or configure the storage manually) and enter your existing passphrase: your access is restored without needing to be granted again. To leave the vault for good, ask another member to remove you in the TUI, which also rotates the vault key.
 
 ```sh
 envi remove-vault            # pick from a list when you have several vaults

@@ -57,7 +57,7 @@ pub async fn run(name: Option<String>, yes: bool) -> Result<()> {
         println!("  - its local cache");
         println!("  - its unlocked key in the agent");
         println!("You stay a member and the vault's data stays in remote storage.");
-        println!("Rejoining later needs a new invite, and a member will have to grant you access again.");
+        println!("To get it back, run `envi setup` with an invite (or the storage settings) and your passphrase.");
         println!("To remove yourself from the vault, ask another member to remove you in the TUI.");
         let confirmed = dialoguer::Confirm::new()
             .with_prompt(format!("Remove '{}' from this device?", vault.name))

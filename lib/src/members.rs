@@ -1,7 +1,7 @@
 use crate::{
     crypto::{
         compute_key_mac, decrypt_field, derive_invite_key, encrypt_field, generate_dek,
-        verify_invite_mac, wrap_dek,
+        get_public_key, unwrap_dek, verify_invite_mac, verify_key_mac, wrap_dek,
     },
     error::{Error, Result},
     vault_document::{Invite, Member, VaultDocument},
@@ -235,6 +235,56 @@ pub fn consume_invite(doc: &mut AutoCommit, nonce_b64: &str) -> Result<()> {
     let mut vault_doc: VaultDocument = hydrate(doc)?;
     if vault_doc.invites.remove(nonce_b64).is_some() {
         reconcile(doc, &vault_doc)?;
+    }
+    Ok(())
+}
+
+// --- Existing membership ---
+
+/// Whether a member id is already in the vault, and with what access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Membership {
+    /// Not in the member list.
+    None,
+    /// Registered but not yet granted (no wrapped DEK).
+    Pending,
+    /// Granted access (has a wrapped DEK).
+    Active,
+}
+
+pub fn membership(vault_doc: &VaultDocument, member_id: &str) -> Membership {
+    match vault_doc.members.get(member_id) {
+        None => Membership::None,
+        Some(m) if m.wrapped_dek.is_empty() => Membership::Pending,
+        Some(_) => Membership::Active,
+    }
+}
+
+/// Check that `private_key` belongs to active member `member_id`: its public
+/// key matches the stored one, it unwraps the DEK, and the key MAC (when set)
+/// verifies under that DEK. Used to restore access on a device without
+/// re-registering, which would reset the member to pending.
+pub fn verify_active_member_key(
+    vault_doc: &VaultDocument,
+    member_id: &str,
+    private_key: &[u8; 32],
+) -> Result<()> {
+    let member = vault_doc.members.get(member_id).ok_or(Error::NotAMember)?;
+    if member.wrapped_dek.is_empty() {
+        return Err(Error::AccessPending);
+    }
+    if B64.encode(get_public_key(private_key)) != member.public_key {
+        return Err(Error::DecryptionFailed);
+    }
+    let dek = unwrap_dek(&member.wrapped_dek, private_key)?;
+    if !member.key_mac.is_empty() {
+        verify_key_mac(
+            &dek,
+            &member.id,
+            &member.public_key,
+            &member.signing_key,
+            &member.key_mac,
+        )?;
     }
     Ok(())
 }

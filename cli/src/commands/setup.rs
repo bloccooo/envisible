@@ -11,6 +11,7 @@ use lib::{
     },
     error::Result,
     invite::{parse_invite, verify_genesis_anchor},
+    members::{membership, verify_active_member_key, Membership},
     storage::StorageConfig,
     vault_document::{Member, VaultDocument},
     vault_repo::VaultRepo,
@@ -33,6 +34,85 @@ fn spinner(msg: &str) -> ProgressBar {
 
 fn done(pb: ProgressBar, msg: &str) {
     pb.finish_with_message(format!("{} {}", style("✓").green().bold(), msg));
+}
+
+/// Refuse to set up a vault this device already has configured.
+fn ensure_not_configured(config: &EnviConfig, vault_id: &str) -> Result<()> {
+    match config.vaults.iter().find(|v| v.id == vault_id) {
+        Some(v) => Err(lib::error::Error::Other(format!(
+            "vault '{}' is already set up on this device",
+            v.name
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// If this device's member id is already an active member of the vault (e.g.
+/// after `envi remove-vault`), restore access with the existing passphrase
+/// instead of registering again, which would reset the member to pending.
+///
+/// Returns true if access was restored: the caller should only save the vault
+/// in the config. Returns false to go on with normal registration.
+fn try_restore_membership(doc: &automerge::AutoCommit, vault_id: &str, member_id: &str) -> Result<bool> {
+    const ATTEMPTS: usize = 3;
+
+    let vault_doc: VaultDocument = autosurgeon::hydrate(doc)?;
+    if membership(&vault_doc, member_id) != Membership::Active {
+        return Ok(false);
+    }
+
+    println!(
+        "  {} {}",
+        style("→").cyan(),
+        style("You're already a member of this vault.").bold()
+    );
+    println!(
+        "  {}",
+        style("Enter your existing passphrase to restore access on this device.").dim()
+    );
+    println!();
+
+    for attempt in 1..=ATTEMPTS {
+        let passphrase = crate::passphrase::prompt_passphrase()?;
+        let private_key = derive_private_key(&passphrase, vault_id, member_id)?;
+        if verify_active_member_key(&vault_doc, member_id, &private_key).is_ok() {
+            return Ok(true);
+        }
+        if attempt < ATTEMPTS {
+            eprintln!("  {} Wrong passphrase, try again.", style("✗").red().bold());
+        }
+    }
+
+    println!();
+    println!(
+        "  {} {}",
+        style("⚠").yellow(),
+        style("Passphrase didn't match.").yellow()
+    );
+    println!(
+        "  {}",
+        style("If you've lost it, you can register again with a new passphrase. You'll lose access until a member grants it again.").dim()
+    );
+    let reregister = dialoguer::Confirm::new()
+        .with_prompt(format!("  {}", style("Register again with a new passphrase?").bold()))
+        .default(false)
+        .interact()
+        .map_err(|e| lib::error::Error::Other(e.to_string()))?;
+    if reregister {
+        println!();
+        Ok(false)
+    } else {
+        Err(lib::error::Error::Other("setup cancelled".to_string()))
+    }
+}
+
+fn print_restored(vault_name: &str) {
+    println!();
+    println!(
+        "  {} Restored access to {}",
+        style("✓").green().bold(),
+        style(vault_name).cyan().bold(),
+    );
 }
 
 pub async fn run(invite_token_arg: Option<String>) -> Result<()> {
@@ -182,8 +262,21 @@ pub async fn run(invite_token_arg: Option<String>) -> Result<()> {
         );
         println!();
 
+        ensure_not_configured(&config, &vault_id)?;
+
         let repo = VaultRepo::new(&vault_id, &config.member_id, &storage_config)?;
         let mut doc = repo.pull().await?.doc;
+
+        if try_restore_membership(&doc, &vault_id, &config.member_id)? {
+            config.vaults.push(VaultConfig {
+                id: vault_id.clone(),
+                name: vault_name.clone(),
+                storage: storage_config,
+            });
+            write_config(&config).await?;
+            print_restored(&vault_name);
+            return Ok(());
+        }
 
         println!(
             "  {} {}",
@@ -266,6 +359,7 @@ pub async fn run(invite_token_arg: Option<String>) -> Result<()> {
         };
 
         let payload = parse_invite(&invite_token)?;
+        ensure_not_configured(&config, &payload.vault.id)?;
 
         let pb = spinner(&format!("Connecting to vault '{}'…", payload.vault.name));
         let repo = VaultRepo::new(&payload.vault.id, &config.member_id, &payload.storage)?;
@@ -278,6 +372,17 @@ pub async fn run(invite_token_arg: Option<String>) -> Result<()> {
         {
             let vault_doc: VaultDocument = autosurgeon::hydrate(&doc)?;
             verify_genesis_anchor(&payload, &vault_doc.members)?;
+        }
+
+        if try_restore_membership(&doc, &payload.vault.id, &config.member_id)? {
+            config.vaults.push(VaultConfig {
+                id: payload.vault.id.clone(),
+                name: payload.vault.name.clone(),
+                storage: payload.storage,
+            });
+            write_config(&config).await?;
+            print_restored(&payload.vault.name);
+            return Ok(());
         }
 
         println!(

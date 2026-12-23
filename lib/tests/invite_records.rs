@@ -195,3 +195,65 @@ fn old_document_without_invites_field_hydrates() {
     let vault_doc: VaultDocument = hydrate(&doc).unwrap();
     assert!(vault_doc.invites.is_empty());
 }
+
+// --- Restoring an existing membership (setup after remove-vault) ---
+
+mod existing_membership {
+    use super::*;
+    use lib::members::{membership, verify_active_member_key, Membership};
+
+    #[test]
+    fn membership_reports_none_pending_active() {
+        let (v, _member) = invited_vault();
+        let d = doc(&v);
+        assert_eq!(membership(&d, &v.member_id), Membership::Active);
+        assert_eq!(membership(&d, INVITEE_ID), Membership::Pending);
+        assert_eq!(membership(&d, "stranger"), Membership::None);
+    }
+
+    #[test]
+    fn correct_passphrase_restores_active_member() {
+        let v = common::setup();
+        let key =
+            derive_private_key(common::PASSPHRASE, common::VAULT_ID, common::MEMBER_ID).unwrap();
+        assert!(verify_active_member_key(&doc(&v), common::MEMBER_ID, &key).is_ok());
+    }
+
+    #[test]
+    fn restore_still_works_after_dek_rotation() {
+        let mut v = common::setup();
+        rotate_dek(&mut v.doc, &v.dek).unwrap();
+        assert!(verify_active_member_key(&doc(&v), common::MEMBER_ID, &v.private_key).is_ok());
+    }
+
+    #[test]
+    fn wrong_passphrase_is_rejected() {
+        let v = common::setup();
+        let key = derive_private_key("wrong", common::VAULT_ID, common::MEMBER_ID).unwrap();
+        assert!(verify_active_member_key(&doc(&v), common::MEMBER_ID, &key).is_err());
+    }
+
+    #[test]
+    fn pending_or_unknown_member_cannot_restore() {
+        let (v, _member) = invited_vault();
+        let invitee_key =
+            derive_private_key("invitee-pass", common::VAULT_ID, INVITEE_ID).unwrap();
+        assert!(matches!(
+            verify_active_member_key(&doc(&v), INVITEE_ID, &invitee_key),
+            Err(Error::AccessPending)
+        ));
+        assert!(matches!(
+            verify_active_member_key(&doc(&v), "stranger", &invitee_key),
+            Err(Error::NotAMember)
+        ));
+    }
+
+    #[test]
+    fn tampered_key_mac_is_rejected() {
+        let mut v = common::setup();
+        let mut d = doc(&v);
+        d.members.get_mut(common::MEMBER_ID).unwrap().key_mac = "bogus".into();
+        reconcile(&mut v.doc, &d).unwrap();
+        assert!(verify_active_member_key(&doc(&v), common::MEMBER_ID, &v.private_key).is_err());
+    }
+}
