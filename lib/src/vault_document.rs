@@ -23,6 +23,14 @@ pub struct VaultDocument {
     /// key is absent from old documents, preserving backwards compatibility.
     #[autosurgeon(missing = "Default::default")]
     pub compaction_date: Option<u64>,
+    /// Open invites keyed by invite nonce (base64). Each holds the invite private
+    /// key encrypted under the DEK, so any active member can verify a pending
+    /// member's invite MAC, not only the member who created the invite.
+    /// Absent on old documents. Not part of the signed canonical bytes: entries
+    /// are AEAD-encrypted and bound to their nonce, so they can't be forged or
+    /// swapped without the DEK.
+    #[autosurgeon(missing = "Default::default")]
+    pub invites: HashMap<String, Invite>,
 }
 
 impl TryFrom<&AutoCommit> for VaultDocument {
@@ -55,6 +63,19 @@ pub struct Member {
     /// re-derive the invite private key on demand without local storage.
     /// Empty = old invite flow or genesis member.
     pub invite_nonce: String,
+}
+
+#[derive(Debug, Clone, Reconcile, Hydrate, Default)]
+pub struct Invite {
+    /// Base64 invite nonce, same as the map key and the invitee's `invite_nonce`.
+    pub nonce: String,
+    /// Member ID of the inviter.
+    pub inviter_id: String,
+    /// encrypt_field("<nonce>:<base64(invite_priv)>", DEK). The nonce prefix binds
+    /// the key to this entry so ciphertexts can't be moved between invites.
+    pub invite_key: String,
+    /// Unix timestamp (seconds) when the invite was created.
+    pub created_at: u64,
 }
 
 #[derive(Debug, Clone, Reconcile, Hydrate, Default)]

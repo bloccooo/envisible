@@ -104,6 +104,7 @@ async fn run_app(
             members: vec![],
             pending_grants: vec![],
             rotate_dek: false,
+            new_invite: None,
             private_key: session.private_key,
             selected_tags: HashSet::new(),
             offline,

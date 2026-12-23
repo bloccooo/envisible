@@ -13,12 +13,12 @@ use ratatui::{
 use tokio::sync::mpsc::Sender;
 use tokio::time::Duration;
 
-use lib::invite::{generate_invite, VaultPayload};
+use lib::invite::{create_invite, VaultPayload};
 
 use crate::tui::{
     actions::{Actions, Route},
     component::{Component, EventResult},
-    state::{FooterStatus, State},
+    state::{FooterStatus, NewInvite, State},
 };
 
 pub struct InvitePage {
@@ -37,7 +37,7 @@ impl InvitePage {
             .find(|m| m.is_me)
             .map(|m| m.id.as_str())
             .unwrap_or("");
-        let invite_token = generate_invite(
+        let invite_token = match create_invite(
             &state.storage_config,
             VaultPayload {
                 id: state.vault_id.clone(),
@@ -45,8 +45,19 @@ impl InvitePage {
             },
             &state.private_key,
             inviter_id,
-        )
-        .unwrap_or_else(|_| "(error generating token)".to_string());
+        ) {
+            Ok(invite) => {
+                // Record the invite in the vault so any member can grant it.
+                let recorded = State::cloned(&state).with_new_invite(NewInvite {
+                    inviter_id: inviter_id.to_string(),
+                    nonce: invite.nonce,
+                    invite_priv: invite.invite_priv,
+                });
+                let _ = actions_tx.try_send(Actions::SetState(Arc::new(recorded)));
+                invite.token
+            }
+            Err(_) => "(error generating token)".to_string(),
+        };
         Self {
             actions_tx,
             invite_token,

@@ -57,6 +57,25 @@ pub fn generate_invite(
     inviter_private_key: &[u8; 32],
     inviter_id: &str,
 ) -> Result<String> {
+    Ok(create_invite(storage, vault, inviter_private_key, inviter_id)?.token)
+}
+
+/// A freshly generated invite: the token to share, plus what the inviter
+/// records in the vault (see `members::record_invite`) so any member can grant.
+pub struct GeneratedInvite {
+    pub token: String,
+    /// Base64 nonce, as embedded in the token.
+    pub nonce: String,
+    pub invite_priv: [u8; 32],
+}
+
+/// Like `generate_invite`, but also returns the nonce and invite private key.
+pub fn create_invite(
+    storage: &StorageConfig,
+    vault: VaultPayload,
+    inviter_private_key: &[u8; 32],
+    inviter_id: &str,
+) -> Result<GeneratedInvite> {
     let mut nonce_bytes = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut nonce_bytes);
 
@@ -85,7 +104,11 @@ pub fn generate_invite(
     };
     let json = serde_json::to_string(&signed)?;
     let b64 = B64URL.encode(json.as_bytes());
-    Ok(format!("{INVITE_PREFIX}{b64}"))
+    Ok(GeneratedInvite {
+        token: format!("{INVITE_PREFIX}{b64}"),
+        nonce: B64.encode(nonce_bytes),
+        invite_priv,
+    })
 }
 
 /// Verify the genesis trust anchor: check that the inviter exists in the fetched document

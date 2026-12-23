@@ -163,6 +163,7 @@ fn empty_doc(id: &str) -> VaultDocument {
         secrets: HashMap::new(),
         document_signature: String::new(),
         compaction_date: None,
+        invites: Default::default(),
     }
 }
 

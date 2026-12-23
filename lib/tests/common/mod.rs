@@ -59,6 +59,7 @@ pub fn setup() -> Vault {
         secrets: HashMap::new(),
         document_signature: String::new(),
         compaction_date: None,
+        invites: Default::default(),
     };
 
     let mut doc = AutoCommit::new();

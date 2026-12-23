@@ -4,11 +4,9 @@ use automerge::AutoCommit;
 use autosurgeon::{hydrate, reconcile};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use lib::{
-    crypto::{
-        compute_key_mac, derive_invite_key, encrypt_field, verify_invite_mac, wrap_dek, Session,
-    },
+    crypto::{compute_key_mac, encrypt_field, wrap_dek, Session},
     error::{Error, Result},
-    members::{remove_member, rotate_dek},
+    members::{consume_invite, record_invite, remove_member, rotate_dek, verify_pending_member},
     secrets::list_secrets,
     vault_document::VaultDocument,
 };
@@ -18,6 +16,7 @@ use super::state::{Member, Secret, State};
 /// Returns true if new_state requires a doc mutation (vs a footer-only update).
 pub fn is_doc_change(old: &State, new: &State) -> bool {
     new.rotate_dek
+        || new.new_invite.is_some()
         || !new.pending_grants.is_empty()
         || old.secrets != new.secrets
         || old.members.len() != new.members.len()
@@ -36,6 +35,18 @@ pub fn apply_set_state(
     old: &State,
     new: &State,
 ) -> Result<State> {
+    // ── New invite: store its key encrypted under the DEK ─────────────────────
+    if let Some(invite) = &new.new_invite {
+        record_invite(
+            doc,
+            &session.dek,
+            &invite.inviter_id,
+            &invite.nonce,
+            &invite.invite_priv,
+        )?;
+        return Ok(derive_state(doc, session, new));
+    }
+
     // ── DEK rotation (lib handles full re-encryption internally) ──────────────
     if new.rotate_dek {
         let new_dek = rotate_dek(doc, &session.dek)?;
@@ -60,6 +71,8 @@ pub fn apply_set_state(
 
     // ── Grant + secret/tag changes: build EnviDocument and reconcile ──────────
     let mut effective = new.clone();
+    let current_doc: VaultDocument = hydrate(doc).map_err(|e| Error::Other(e.to_string()))?;
+    let mut consumed_invites: Vec<String> = Vec::new();
 
     for id in &new.pending_grants {
         if let Some(m) = effective.members.iter_mut().find(|m| m.id == *id) {
@@ -70,20 +83,15 @@ pub fn apply_set_state(
                 .try_into()
                 .map_err(|_| Error::DecryptionFailed)?;
 
-            // Verify invite MAC if this member registered with a v2 invite token.
-            if !m.invite_mac.is_empty() && !m.invite_nonce.is_empty() {
-                let nonce_bytes = B64
-                    .decode(&m.invite_nonce)
-                    .map_err(|_| Error::InvalidInviteLink)?;
-                let invite_priv = derive_invite_key(&session.private_key, &nonce_bytes)?;
-                verify_invite_mac(
-                    &invite_priv,
-                    &pub_key,
-                    &m.id,
-                    &m.public_key,
-                    &m.signing_key,
-                    &m.invite_mac,
-                )?;
+            // Verify the invite MAC against the record stored in the document,
+            // not the in-memory copy, so the check covers what's actually stored.
+            let stored = current_doc
+                .members
+                .get(&m.id)
+                .ok_or_else(|| Error::Other(format!("member not found: {}", m.id)))?;
+            verify_pending_member(&current_doc, &session.dek, &session.private_key, stored)?;
+            if !stored.invite_nonce.is_empty() {
+                consumed_invites.push(stored.invite_nonce.clone());
             }
 
             m.wrapped_dek = wrap_dek(&session.dek, &pub_key)?;
@@ -94,6 +102,9 @@ pub fn apply_set_state(
 
     let envi = state_to_envi_doc(doc, &effective, &old, &session.dek)?;
     reconcile(doc, &envi).map_err(|e| Error::Other(e.to_string()))?;
+    for nonce in &consumed_invites {
+        consume_invite(doc, nonce)?;
+    }
 
     Ok(derive_state(doc, session, &effective))
 }
@@ -248,6 +259,7 @@ pub fn derive_state(doc: &AutoCommit, session: &Session, current: &State) -> Sta
         members,
         pending_grants: vec![],
         rotate_dek: false,
+        new_invite: None,
         private_key: current.private_key,
         selected_tags: current.selected_tags.clone(),
         offline: current.offline,

@@ -116,6 +116,7 @@ mod tests {
             members: vec![],
             pending_grants: vec![],
             rotate_dek: false,
+            new_invite: None,
             private_key: [0u8; 32],
             selected_tags: HashSet::new(),
             offline,

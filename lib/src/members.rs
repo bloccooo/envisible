@@ -1,8 +1,12 @@
 use crate::{
-    crypto::{compute_key_mac, decrypt_field, encrypt_field, generate_dek, wrap_dek},
+    crypto::{
+        compute_key_mac, decrypt_field, derive_invite_key, encrypt_field, generate_dek,
+        verify_invite_mac, wrap_dek,
+    },
     error::{Error, Result},
-    vault_document::VaultDocument,
+    vault_document::{Invite, Member, VaultDocument},
 };
+use std::time::{SystemTime, UNIX_EPOCH};
 use automerge::AutoCommit;
 use autosurgeon::{hydrate, reconcile};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -20,7 +24,12 @@ pub fn remove_member(
         return Err(Error::Other(format!("member not found: {member_id}")));
     }
 
-    vault_doc.members.remove(member_id);
+    if let Some(removed) = vault_doc.members.remove(member_id) {
+        // Revoke the invite they registered with, if it's still open.
+        if !removed.invite_nonce.is_empty() {
+            vault_doc.invites.remove(&removed.invite_nonce);
+        }
+    }
     let new_dek = rotate_dek_in_state(&mut vault_doc, current_dek)?;
     reconcile(doc, &vault_doc)?;
     Ok(new_dek)
@@ -66,6 +75,20 @@ fn rotate_dek_in_state(vault_doc: &mut VaultDocument, current_dek: &[u8; 32]) ->
         secret.tags = encrypt_field(tags_json, &new_dek)?;
     }
 
+    // Re-encrypt open invite keys. An entry that no longer decrypts is useless
+    // to everyone, so drop it rather than failing the rotation.
+    vault_doc.invites.retain(|_, invite| {
+        match decrypt_field(&invite.invite_key, current_dek)
+            .and_then(|plain| encrypt_field(&plain, &new_dek))
+        {
+            Ok(reencrypted) => {
+                invite.invite_key = reencrypted;
+                true
+            }
+            Err(_) => false,
+        }
+    });
+
     // Re-wrap the new DEK for every remaining active member.
     // Pending members (empty wrapped_dek) are left pending — they need
     // to be re-granted by an active member using the new DEK.
@@ -92,4 +115,126 @@ fn rotate_dek_in_state(vault_doc: &mut VaultDocument, current_dek: &[u8; 32]) ->
     }
 
     Ok(new_dek)
+}
+
+// --- Invites ---
+
+/// Open invites older than this are pruned when a new invite is recorded.
+/// The inviter can still grant after that (their key re-derives the invite key).
+pub const INVITE_RECORD_TTL_SECS: u64 = 30 * 24 * 60 * 60;
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn invite_plaintext(nonce_b64: &str, invite_priv: &[u8; 32]) -> String {
+    format!("{nonce_b64}:{}", B64.encode(invite_priv))
+}
+
+/// Record an invite in the vault so any active member can verify the invitee.
+/// The invite private key is stored encrypted under the DEK. Also prunes
+/// records older than `INVITE_RECORD_TTL_SECS`.
+pub fn record_invite(
+    doc: &mut AutoCommit,
+    dek: &[u8; 32],
+    inviter_id: &str,
+    nonce_b64: &str,
+    invite_priv: &[u8; 32],
+) -> Result<()> {
+    let mut vault_doc: VaultDocument = hydrate(doc)?;
+    let now = now_secs();
+    vault_doc
+        .invites
+        .retain(|_, inv| now.saturating_sub(inv.created_at) < INVITE_RECORD_TTL_SECS);
+    vault_doc.invites.insert(
+        nonce_b64.to_string(),
+        Invite {
+            nonce: nonce_b64.to_string(),
+            inviter_id: inviter_id.to_string(),
+            invite_key: encrypt_field(&invite_plaintext(nonce_b64, invite_priv), dek)?,
+            created_at: now,
+        },
+    );
+    reconcile(doc, &vault_doc)?;
+    Ok(())
+}
+
+/// Look up and decrypt the invite private key recorded for `nonce_b64`.
+/// Ok(None) if there is no record. Err if a record exists but is invalid
+/// (wrong DEK, tampered, or moved from another nonce).
+pub fn recorded_invite_key(
+    vault_doc: &VaultDocument,
+    dek: &[u8; 32],
+    nonce_b64: &str,
+) -> Result<Option<[u8; 32]>> {
+    let Some(invite) = vault_doc.invites.get(nonce_b64) else {
+        return Ok(None);
+    };
+    let plain = decrypt_field(&invite.invite_key, dek)?;
+    let key_b64 = plain
+        .strip_prefix(nonce_b64)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .ok_or(Error::DecryptionFailed)?;
+    let key: [u8; 32] = B64
+        .decode(key_b64)
+        .map_err(|_| Error::DecryptionFailed)?
+        .try_into()
+        .map_err(|_| Error::DecryptionFailed)?;
+    Ok(Some(key))
+}
+
+/// Verify a pending member's invite MAC before granting them access.
+///
+/// Uses the invite record in the vault when there is one, so any active member
+/// can grant. Without a record (invites created before records existed, or
+/// pruned ones) it falls back to re-deriving the invite key from
+/// `my_private_key`, which only works if the caller created the invite.
+/// Members without an invite MAC (old invite flow) pass unchecked.
+pub fn verify_pending_member(
+    vault_doc: &VaultDocument,
+    dek: &[u8; 32],
+    my_private_key: &[u8; 32],
+    member: &Member,
+) -> Result<()> {
+    if member.invite_mac.is_empty() || member.invite_nonce.is_empty() {
+        return Ok(());
+    }
+    let pub_key: [u8; 32] = B64
+        .decode(&member.public_key)
+        .map_err(|_| Error::DecryptionFailed)?
+        .try_into()
+        .map_err(|_| Error::DecryptionFailed)?;
+    let verify = |invite_priv: &[u8; 32]| {
+        verify_invite_mac(
+            invite_priv,
+            &pub_key,
+            &member.id,
+            &member.public_key,
+            &member.signing_key,
+            &member.invite_mac,
+        )
+    };
+
+    if let Some(invite_priv) = recorded_invite_key(vault_doc, dek, &member.invite_nonce)? {
+        return verify(&invite_priv);
+    }
+
+    let nonce = B64
+        .decode(&member.invite_nonce)
+        .map_err(|_| Error::InvalidInviteLink)?;
+    let derived = derive_invite_key(my_private_key, &nonce)?;
+    verify(&derived).map_err(|_| Error::InviteRecordMissing(member.id.clone()))
+}
+
+/// Remove the invite record for `nonce_b64` (after a successful grant),
+/// so the same token can't be used to get granted again by another member.
+pub fn consume_invite(doc: &mut AutoCommit, nonce_b64: &str) -> Result<()> {
+    let mut vault_doc: VaultDocument = hydrate(doc)?;
+    if vault_doc.invites.remove(nonce_b64).is_some() {
+        reconcile(doc, &vault_doc)?;
+    }
+    Ok(())
 }

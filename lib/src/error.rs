@@ -26,6 +26,9 @@ pub enum Error {
     #[error("invite MAC verification failed for member {0} — public key may have been tampered with")]
     InvalidInviteMac(String),
 
+    #[error("no invite record for member {0} — only the member who created their invite can grant access")]
+    InviteRecordMissing(String),
+
     #[error("invite token expired")]
     InviteLinkExpired,
 

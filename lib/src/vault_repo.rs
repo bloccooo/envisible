@@ -225,6 +225,7 @@ fn init_vault(vault_id: &str) -> AutoCommit {
         secrets: Default::default(),
         document_signature: String::new(),
         compaction_date: None,
+        invites: Default::default(),
     };
     reconcile(&mut doc, &vault_doc).expect("init_doc reconcile failed");
     doc
@@ -308,6 +309,7 @@ mod tests {
             secrets: Default::default(),
             document_signature: String::new(),
             compaction_date,
+            invites: Default::default(),
         };
 
         let canonical = canonical_document_bytes(&vault_doc);
