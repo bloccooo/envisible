@@ -152,6 +152,18 @@ Credentials are scoped per terminal session (TTY), so logging out in one termina
 envi logout
 ```
 
+### `envi remove-vault`
+
+Forget a vault on this device: remove it from your config, delete its local cache, and drop its unlocked key from the agent. Other vaults are untouched.
+
+This is local only. You stay a member and the vault's data stays in remote storage. To rejoin you'll need a new invite, and a member will have to grant you access again. To leave the vault for good, ask another member to remove you in the TUI, which also rotates the vault key.
+
+```sh
+envi remove-vault            # pick from a list when you have several vaults
+envi remove-vault myvault    # by name
+envi remove-vault myvault -y # skip the confirmation
+```
+
 ### `envi wipe`
 
 Remove all local data: stop the agent, delete the local cache, and remove the config from the OS keychain. Use this to fully reset the installation.

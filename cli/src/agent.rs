@@ -95,6 +95,11 @@ enum Request {
         session_id: String,
         key: String,
     },
+    /// Drop every cached key for this vault, across all sessions.
+    ForgetVault {
+        token: String,
+        vault_id: String,
+    },
     Kill {
         token: String,
     },
@@ -216,6 +221,17 @@ impl AgentClient {
             session_id: get_session_id(),
             key: hex::encode(key),
         });
+    }
+
+    /// Drop the vault's cached keys. Returns false if the agent didn't confirm
+    /// (e.g. an older agent that doesn't know this request).
+    pub fn forget_vault(&self, vault_id: &str) -> bool {
+        self.request(&Request::ForgetVault {
+            token: self.token.clone(),
+            vault_id: vault_id.to_string(),
+        })
+        .map(|r| r.ok)
+        .unwrap_or(false)
     }
 
     pub fn kill(&self) {
@@ -364,6 +380,7 @@ async fn handle_connection(
         Request::Ping { token }
         | Request::GetKey { token, .. }
         | Request::StoreKey { token, .. }
+        | Request::ForgetVault { token, .. }
         | Request::Kill { token } => token,
     };
 
@@ -403,6 +420,10 @@ async fn handle_connection(
             }
             None => (Response::err("invalid_key"), false),
         },
+        Request::ForgetVault { vault_id, .. } => {
+            keys.lock().unwrap().retain(|(v, _), _| *v != vault_id);
+            (Response::ok(), false)
+        }
         Request::Kill { .. } => (Response::ok(), true),
     };
 

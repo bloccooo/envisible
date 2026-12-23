@@ -44,6 +44,15 @@ enum Command {
     ForceSync,
     /// Clear cached credentials and stop the key agent
     Logout,
+    /// Forget a vault on this device (config, cache, unlocked key). Membership is kept
+    #[command(name = "remove-vault")]
+    RemoveVault {
+        /// Vault name (prompts to pick one when omitted and several exist)
+        name: Option<String>,
+        /// Skip the confirmation prompt
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Remove all local data (cache, config, agent)
     Wipe,
     #[command(hide = true)]
@@ -74,6 +83,7 @@ async fn main() {
         } => commands::exec::exec(tag, vault, dry_run, template, cmd).await,
         Command::ForceSync => commands::sync::run().await,
         Command::Logout => agent::run(false, true).await,
+        Command::RemoveVault { name, yes } => commands::remove_vault::run(name, yes).await,
         Command::Wipe => commands::clear::run().await,
         Command::Agent { serve, kill } => agent::run(serve, kill).await,
     };

@@ -237,6 +237,20 @@ pub fn cache_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".envi-cache"))
 }
 
+/// Local cache directory holding one vault's documents (mirrors the remote layout).
+/// Errors if `vault_id` could escape that directory (empty, separators, `..`),
+/// since callers delete this path.
+pub fn vault_cache_dir(vault_id: &str) -> Result<PathBuf> {
+    let safe = !vault_id.is_empty()
+        && vault_id != "."
+        && vault_id != ".."
+        && !vault_id.contains(['/', '\\']);
+    if !safe {
+        return Err(crate::error::Error::Other(format!("invalid vault id: {vault_id:?}")));
+    }
+    Ok(cache_dir().join(crate::storage::pull_prefix(vault_id)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +261,21 @@ mod tests {
     };
     use autosurgeon::reconcile;
     use base64::{engine::general_purpose::STANDARD as B64, Engine};
+
+    #[test]
+    fn vault_cache_dir_is_inside_cache() {
+        let dir = vault_cache_dir("abc-123").unwrap();
+        assert!(dir.starts_with(cache_dir()));
+        assert_ne!(dir, cache_dir());
+        assert!(dir.ends_with("_envi/abc-123/"));
+    }
+
+    #[test]
+    fn vault_cache_dir_rejects_escaping_ids() {
+        for bad in ["", ".", "..", "../x", "a/b", "a\\b", "/"] {
+            assert!(vault_cache_dir(bad).is_err(), "accepted {bad:?}");
+        }
+    }
     use std::collections::HashMap;
     use tempfile::TempDir;
 
