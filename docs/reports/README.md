@@ -19,3 +19,4 @@ Investigation reports (security audits, performance analyses, bug postmortems) a
 | [SECURITY_REPORT.md](./SECURITY_REPORT.md) | [SECURITY_TODO.md](./SECURITY_TODO.md) | Open — no items fixed yet |
 | [PERFORMANCE_REPORT.md](./PERFORMANCE_REPORT.md) | [PERFORMANCE_TODO.md](./PERFORMANCE_TODO.md) | Partially fixed — compaction (Issue 2) implemented |
 | [LOGIN_FAILURE_REPORT.md](./LOGIN_FAILURE_REPORT.md) | inline `## Fix tracking` section | Partially fixed — root cause (Fix 1) fixed and tested |
+| [AGENT_KEY_CACHE_REPORT.md](./AGENT_KEY_CACHE_REPORT.md) | inline `## Fix tracking` section | Open — no items fixed yet |
